@@ -429,6 +429,57 @@ async function test(name, fn) {
     assert.equal(d.alarmPoll(dev, k).status, 404);
   });
 
+  await test("MetaTrader: connector sync logs trades, links setups, never duplicates", async () => {
+    const d = core.createDesk({ store: createMemoryStore(null), realtime: false });
+    await d.load();
+    let res = await d.handle("POST", "/api/mt/sync", { _connectorKey: "x".repeat(48), trades: [] });
+    assert.equal(res.status, 401, "no key yet");
+    const key = (await d.handle("POST", "/api/mt/key", {})).body.metatrader.key;
+    assert.match(key, /^[0-9a-f]{48}$/);
+    await d.handle("POST", "/api/setups", { symbol: "EURUSD", direction: "long", entry: 1.08, stop: 1.077, target: 1.086, thresholdPips: 10 });
+    const setupId = d.state().setups[0].id;
+    const open = { ticket: "5001", symbol: "EURUSD.m", type: "buy", volume: 0.5, openPrice: 1.08012, openTime: "2026.12.08 09:00:00", sl: 1.077, tp: 1.086, closePrice: 0, closeTime: "", profit: 12.5, commission: 0, swap: 0, state: "open", comment: "breakout" };
+    const other = { ticket: "5002", symbol: "Volatility 75 Index", type: "sell", volume: 0.01, openPrice: 4120.5, openTime: "2026.12.08 10:00:00", sl: 0, tp: 0, closePrice: 4100.1, closeTime: "2026.12.08 11:00:00", profit: 20.4, commission: 0, swap: 0, state: "closed" };
+    const balance = { ticket: "5003", symbol: "", type: "balance", openPrice: 0 };
+    res = await d.handle("POST", "/api/mt/sync", { _connectorKey: "0".repeat(48), platform: "mt5", account: "123456", trades: [open] });
+    assert.equal(res.status, 401, "wrong key");
+    res = await d.handle("POST", "/api/mt/sync", { _connectorKey: key, platform: "mt5", account: "123456", server: "Broker-Live", trades: [open, other, balance] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.added, 2);
+    let st = d.state();
+    const t1 = st.trades.find(t => t.externalId === "mt:123456:5001");
+    assert.equal(t1.symbol, "EURUSD");
+    assert.equal(t1.status, "open");
+    assert.equal(t1.setupId, setupId, "matched to the EURUSD setup");
+    assert.equal(st.setups.find(s => s.id === setupId).status, "triggered");
+    assert.equal(st.trades.find(t => t.externalId === "mt:123456:5002").symbol, "R_75");
+    // The user writes a note, then the trade closes in MetaTrader.
+    await d.handle("POST", "/api/trades", { ...t1, notes: "My own note" });
+    res = await d.handle("POST", "/api/mt/sync", { _connectorKey: key, platform: "mt5", account: "123456", trades: [{ ...open, state: "closed", closePrice: 1.086, closeTime: "2026.12.08 15:00:00", profit: 290, commission: -3.5, swap: -0.5 }, other] });
+    assert.equal(res.body.added, 0);
+    assert.equal(res.body.updated, 1);
+    st = d.state();
+    const c1 = st.trades.find(t => t.externalId === "mt:123456:5001");
+    assert.equal(c1.status, "closed");
+    assert.equal(c1.exit, 1.086);
+    assert.equal(c1.pnl, 289.5);
+    assert.equal(c1.fees, 3.5);
+    assert.equal(c1.notes, "My own note", "user notes kept");
+    assert.equal(st.setups.find(s => s.id === setupId).status, "done");
+    assert.equal(st.trades.length, 2);
+    // A statement for the same account adds only what's new.
+    const html = '<html>Account: 123456<table><tr><td colspan=13>Positions</td></tr>' +
+      '<tr><td>2026.12.08 09:00:00</td><td>5001</td><td>EURUSD.m</td><td>buy</td><td>0.5</td><td>1.08012</td><td>1.077</td><td>1.086</td><td>2026.12.08 15:00:00</td><td>1.086</td><td>-3.50</td><td>-0.50</td><td>290.00</td></tr>' +
+      '<tr><td>2026.12.07 09:00:00</td><td>4999</td><td>GBPUSD</td><td>sell</td><td>1</td><td>1.27</td><td></td><td></td><td>2026.12.07 12:00:00</td><td>1.268</td><td>-7.00</td><td>0.00</td><td>200.00</td></tr>' +
+      '<tr><td colspan=13>Deals</td></tr></table>';
+    res = await d.handle("POST", "/api/mt/import", { text: html, name: "ReportHistory-123456.html" });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.imported.found, 2);
+    assert.equal(res.body.imported.added, 1);
+    assert.equal(d.state().trades.length, 3);
+    assert.equal((await d.handle("POST", "/api/mt/import", { text: "<html>nothing here</html>" })).status, 400);
+  });
+
   await test("bulk add skips duplicates", async () => {
     const d = core.createDesk({ store: createMemoryStore(null), realtime: false });
     await d.load();
@@ -807,6 +858,22 @@ async function test(name, fn) {
       const st = await call("GET", "/api/state", null, tok);
       assert.equal(st.body.plan, "pro");
     } finally { delete process.env.TRADERA_PRO_EMAILS; }
+  });
+
+  await test("accounts: MetaTrader connector posts with its key, no login", async () => {
+    const tok = (await call("POST", "/api/auth/login", { email: "owner@example.com", password: "newer-password-2" })).body.token;
+    const st = await call("POST", "/api/mt/key", {}, tok);
+    const conn = st.body.account.id + "." + st.body.metatrader.key;
+    const trade = { ticket: "1", symbol: "XAUUSD", type: "sell", volume: 1, openPrice: 2400, openTime: "2026.12.08 09:00:00", state: "open" };
+    let r = await acc({ httpMethod: "POST", path: "/api/mt/sync", headers: { "x-tradera-connector": conn }, body: JSON.stringify({ platform: "mt4", account: "777", trades: [trade] }) });
+    assert.equal(r.statusCode, 200);
+    assert.equal(JSON.parse(r.body).added, 1);
+    r = await acc({ httpMethod: "POST", path: "/api/mt/sync", headers: { "x-tradera-connector": st.body.account.id + "." + "0".repeat(48) }, body: JSON.stringify({ trades: [trade] }) });
+    assert.equal(r.statusCode, 401);
+    r = await acc({ httpMethod: "POST", path: "/api/mt/sync", headers: {}, body: JSON.stringify({ trades: [trade] }) });
+    assert.equal(r.statusCode, 401);
+    const after = await call("GET", "/api/state", null, tok);
+    assert.ok(after.body.trades.some(t => t.externalId === "mt:777:1" && t.tags === "MT4"));
   });
 
   await test("accounts: closed sign-ups and account deletion", async () => {

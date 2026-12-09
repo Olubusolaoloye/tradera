@@ -385,6 +385,23 @@ it everywhere. It restarts after a reboot. The admin can switch it off (Features
 alarm). Each check-in is a function call on Netlify (about 86,000 a month per always-on phone),
 so for many users a push service (Firebase Cloud Messaging) would be the next step.
 
+## MetaTrader auto-journal
+
+**Journal → MetaTrader.** Two ways to get MT4/MT5 trades into the journal, both matched to
+your setups (same market and side, entry within twice the alert distance) and never duplicated
+(each trade is `mt:<account>:<ticket>`; your notes, screenshots and review are never overwritten):
+
+1. **Connector** (`public/connectors/TraderaSync.mq5` / `.ex5` / `.mq4`): a read-only Expert
+   Advisor. Copy it into `MQL5/Experts` (or `MQL4/Experts`), allow WebRequest for the Tradera
+   address (Tools → Options → Expert Advisors), attach it to one chart and paste the connector key
+   from the panel. It posts open positions and closed trades (first 30 days, then the last 3) to
+   `/api/mt/sync` whenever something changes, plus a heartbeat every 10 minutes. Logs only while
+   MetaTrader is running. The MT5 version is compiled and checked with MetaEditor; the MT4 file
+   is compiled by the user once in MetaEditor 4.
+2. **Statement import**: MT5 Report (HTML), MT4 Detailed Statement (HTML) or a CSV with headers.
+
+Planned (Pro): cloud sync with an investor password, no PC needed.
+
 ## Offline journal
 
 Trades and setups can be added, edited, closed and deleted with no internet. Changes are kept

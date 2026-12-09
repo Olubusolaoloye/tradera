@@ -244,6 +244,17 @@ const server = http.createServer(async (req, res) => {
 
   // Everything else under /api needs a login once a password is set. The live
   // stream can't send headers (EventSource), so it passes the token as ?key=.
+  // MetaTrader connector: its own key instead of a login.
+  if (pathname === "/api/mt/sync" && req.method === "POST") {
+    let body = {};
+    try { body = await readBody(req); } catch (err) { return sendJSON(res, 400, { error: err.message }); }
+    const raw = String(req.headers["x-tradera-connector"] || body.connector || "");
+    const m = raw.match(/^(?:local\.)?([0-9a-f]{48})$/);
+    const r = await desk.handle("POST", pathname, { ...body, _connectorKey: m ? m[1] : "" });
+    try { await desk.save(); } catch (_) { /* next sync */ }
+    return sendJSON(res, r.status || 200, r.body);
+  }
+
   if (pathname === "/api/alarm/poll" && req.method === "GET") {
     const r = desk.alarmPoll(url.searchParams.get("d"), url.searchParams.get("k"));
     try { await desk.save(); } catch (_) { /* next check-in */ }

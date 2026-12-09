@@ -754,7 +754,9 @@ function renderChrome() {
       '<button class="btn ghost" data-action="new-setup">' + icon("plus") + "New setup</button>" +
       '<button class="btn primary" data-action="new-trade">' + icon("plus") + "New trade</button>";
   } else if (ui.view === "journal") {
-    actions.innerHTML = '<button class="btn primary" data-action="new-trade">' + icon("plus") + "New trade</button>";
+    actions.innerHTML =
+      (feat("metatrader") && state.metatrader && state.metatrader.available ? '<button class="btn ghost" data-action="mt-panel">' + icon("chart") + "MetaTrader</button>" : "") +
+      '<button class="btn primary" data-action="new-trade">' + icon("plus") + "New trade</button>";
   } else if (ui.view === "setups") {
     actions.innerHTML =
       (feat("pasteImport") ? '<button class="btn ghost" data-action="import-setup">' + icon("plus") + "Paste or upload</button>" : "") +
@@ -2962,11 +2964,18 @@ document.addEventListener("click", async function (e) {
       toast(action === "feed-key" ? "iPhone links ready" : "New links made", "Follow the steps below on your iPhone.");
       return;
     }
+    if (action === "mt-panel") return openMetaTraderPanel();
+    if (action === "mt-key" || action === "mt-key-rotate") {
+      if (action === "mt-key-rotate" && !(await confirmDialog("Make a new connector key?", "The old key stops working. Paste the new one into TraderaSync's inputs in MetaTrader.", "Make new key"))) return;
+      applyState(await post("/api/mt/key", { rotate: action === "mt-key-rotate" }));
+      openMetaTraderPanel();
+      return;
+    }
     if (action === "copy-text") {
       const text = el.dataset.text || "";
       try {
         await navigator.clipboard.writeText(text);
-        toast("Copied", "Paste it on your iPhone.");
+        toast("Copied", "Paste it where you need it.");
       } catch (_) {
         window.prompt("Copy this link:", text);
       }
@@ -3237,6 +3246,90 @@ function alarmCard() {
     '<span class="state-dot ' + (devices.length ? "on" : "off") + '">' + (devices.length ? "On" : "Off") + "</span></div>" +
     "<p>" + esc(text) + "</p>" + (list ? '<div class="alarm-devices">' + list + "</div>" : "") +
     '<div class="toolbar" style="margin:0">' + buttons + "</div></div>";
+}
+
+/* ------------------------------------------------------- MetaTrader auto-journal */
+
+function mtConnectorKey() {
+  const m = state.metatrader || {};
+  if (!m.key) return "";
+  return state.account && state.account.id ? state.account.id + "." + m.key : m.key;
+}
+
+function openMetaTraderPanel() {
+  const m = state.metatrader || {};
+  const key = mtConnectorKey();
+  const last = m.last;
+  const origin = location.origin;
+  const lastText = last
+    ? (last.via === "connector"
+        ? "Last sync " + timeAgo(new Date(last.at).getTime()) + " from " + (last.platform || "MetaTrader") + (last.account ? " account " + last.account : "") +
+          (last.company ? " (" + last.company + ")" : "") + ": " + plural(last.received || 0, "trade") + " checked, " + (last.added || 0) + " new, " + (last.updated || 0) + " updated."
+        : "Last import " + timeAgo(new Date(last.at).getTime()) + ": " + plural(last.received || 0, "trade") + " found, " + (last.added || 0) + " new, " + (last.updated || 0) + " updated.")
+    : "Not connected yet.";
+  openModal(
+    modalHeader("MetaTrader auto-journal", "Trades you take in MT4 or MT5 are logged in your journal by themselves, and matched to your setups.") +
+    '<div class="mt-panel">' +
+      '<p class="mt-status' + (last ? " on" : "") + '">' + esc(lastText) + "</p>" +
+
+      "<h3>Option 1 · Connect MetaTrader (automatic)</h3>" +
+      '<p class="muted">The Tradera connector is a small read-only Expert Advisor: it never places or closes trades. It logs trades while MetaTrader is running (on your PC, a VPS or your broker\'s VPS).</p>' +
+      '<div class="mt-key">' +
+        (key
+          ? '<span class="field-label">Your connector key</span><code class="mt-code">' + esc(key) + "</code>" +
+            '<div class="toolbar" style="margin:8px 0 0"><button class="btn small" type="button" data-action="copy-text" data-text="' + esc(key) + '">Copy key</button>' +
+            '<button class="btn ghost small" type="button" data-action="mt-key-rotate">Make a new key</button></div>' +
+            '<p class="field-note">Keep it private: anyone with it can add trades to your journal. A new key stops the old one.</p>'
+          : '<button class="btn primary small" type="button" data-action="mt-key">Create my connector key</button>') +
+      "</div>" +
+      '<ol class="mt-steps">' +
+        "<li><b>Download</b> the connector: " +
+          '<a href="/connectors/TraderaSync.ex5" download>MT5 (ready to use, .ex5)</a> · ' +
+          '<a href="/connectors/TraderaSync.mq4" download>MT4 (.mq4)</a> · ' +
+          '<a href="/connectors/TraderaSync.mq5" download>MT5 source (.mq5)</a></li>' +
+        "<li>In MetaTrader: <b>File → Open Data Folder</b>, open <b>MQL5 → Experts</b> (MT4: <b>MQL4 → Experts</b>) and copy the file in. " +
+          "Back in MetaTrader, right-click <b>Expert Advisors</b> in the Navigator → <b>Refresh</b>. " +
+          "<span class=\"muted\">MT4: double-click TraderaSync to open it in MetaEditor and press <b>Compile</b> once.</span></li>" +
+        "<li><b>Tools → Options → Expert Advisors</b>: tick <b>Allow algorithmic trading</b> and <b>Allow WebRequest for listed URL</b>, then add " +
+          '<code>' + esc(origin) + "</code></li>" +
+        "<li>Drag <b>TraderaSync</b> onto any one chart. In <b>Inputs</b>, paste your key into <b>TraderaKey</b> and press OK. " +
+          "The chart's corner should say <i>Tradera: synced … trades</i>.</li>" +
+      "</ol>" +
+
+      "<h3>Option 2 · Import a statement</h3>" +
+      '<p class="muted">MT5: <b>History</b> tab → right-click → <b>Report</b> → HTML. MT4: <b>Account History</b> tab → right-click → <b>Save as Detailed Report</b>. Then choose the file here. Trades already in your journal are updated, not duplicated.</p>' +
+      '<label class="btn ghost small mt-upload">' + icon("plus") + '<span>Choose statement (.htm, .html, .csv)</span><input type="file" id="mtFile" accept=".htm,.html,.csv,text/html,text/csv" hidden></label>' +
+      '<div class="import-status" id="mtStatus" hidden></div>' +
+      formError() +
+    "</div>"
+  );
+  const file = document.getElementById("mtFile");
+  if (file) file.addEventListener("change", async function () {
+    const f = this.files && this.files[0];
+    this.value = "";
+    if (!f) return;
+    const status = document.getElementById("mtStatus");
+    const err = document.getElementById("formError");
+    err.hidden = true;
+    status.hidden = false;
+    status.textContent = "Reading " + f.name + "…";
+    try {
+      // MT4 reports are often saved in Windows-1252; MT5 in UTF-16. Let the browser decode by bytes.
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const enc = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+      const text = new TextDecoder(enc).decode(buf);
+      const next = await post("/api/mt/import", { text: text, name: f.name });
+      applyState(next);
+      const r = next.imported || {};
+      status.textContent = "Done: " + plural(r.found || 0, "trade") + " found, " + (r.added || 0) + " added, " + (r.updated || 0) + " updated.";
+      toast("Statement imported", (r.added || 0) + " new trades in your journal.");
+    } catch (e) {
+      status.hidden = true;
+      err.textContent = e.message;
+      err.hidden = false;
+    }
+  });
 }
 
 function pushCard() {

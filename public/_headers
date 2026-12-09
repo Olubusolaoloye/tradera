@@ -19,3 +19,9 @@
 /.well-known/assetlinks.json
   Content-Type: application/json
   Cache-Control: public, max-age=300
+
+# MetaTrader connector downloads
+/connectors/*
+  Content-Disposition: attachment
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=300
